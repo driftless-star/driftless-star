@@ -7,19 +7,21 @@ import json
 import math
 from pathlib import Path
 
-CONTRACT_VERSION = 1
 CURRENT_EDGE_TOL = 1.0e-12
 DEFAULT_SETTINGS = {
     "enabled": False,
     "max_iters": 10,
     "rel_tol": 1.0e-2,
     "abs_tol": 1.0,
-    "relaxation": 0.5,
+    "relaxation": 1.0,
 }
 REQUIRED_ARTIFACTS = {
     "aggregate", "wout", "boozer", "applied_input", "candidate_input", "context",
     "common_config", "dkx_config", "effective_config",
 }
+REALIZATION_EVIDENCE = (
+    ("equilibrium_error_A", "equilibrium_bound_A"), ("realized_current_error", "realized_current_bound"),
+)
 
 
 def resolve_settings(
@@ -68,6 +70,8 @@ def resolve_settings(
     if not 0 < settings["relaxation"] <= 1:
         raise ValueError("current_density_feedback.relaxation must be in (0, 1]")
     if settings["enabled"]:
+        if settings["abs_tol"] <= 0:
+            raise ValueError("Enabled current feedback requires abs_tol > 0")
         if enabled is not None and not enabled["stage3"]:
             raise ValueError("Current density feedback requires enabled Stage 3")
         if rerun is not None and not all(rerun[key] for key in ("stage1", "stage2", "stage3")):
@@ -114,11 +118,10 @@ def build_record(*, status: str, residual: float, threshold: float, settings: di
     Returns
     -------
     dict
-        Completion record with content hashes and the current contract version.
+        Completion record with content hashes.
     """
     return {
         **diagnostics,
-        "contract_version": CONTRACT_VERSION,
         "status": status,
         "residual": float(residual),
         "threshold": float(threshold),
@@ -161,8 +164,6 @@ def validate_record(record: dict | str | Path, *, settings: dict | None = None,
         record = json.loads(Path(record).read_text())
     if not isinstance(record, dict):
         raise ValueError("Current density feedback record must be a mapping")
-    if record.get("contract_version") != CONTRACT_VERSION:
-        raise ValueError("Incompatible current density feedback record. Regenerate the current pass.")
     recorded_settings = resolve_settings({"current_density_feedback": record.get("settings")})
     if record.get("settings") != recorded_settings or not recorded_settings["enabled"]:
         raise ValueError("Invalid current density feedback record settings")
@@ -184,22 +185,53 @@ def validate_record(record: dict | str | Path, *, settings: dict | None = None,
     surfaces, dkx, vmex = arrays
     if len({len(values) for values in arrays}) != 1:
         raise ValueError("Current density feedback sample arrays must have matching lengths")
-    if (surfaces[0] < 0 or abs(surfaces[-1] - 1.0) > CURRENT_EDGE_TOL
+    if (surfaces[0] <= 0 or abs(surfaces[-1] - 1.0) > CURRENT_EDGE_TOL
             or any(b <= a for a, b in zip(surfaces, surfaces[1:]))):
-        raise ValueError("Current density feedback surfaces must increase within [0, 1] with measured edge coverage")
+        raise ValueError("Current density feedback surfaces must increase within (0, 1] with measured edge coverage")
     calculated_residual = max(abs(a - b) for a, b in zip(dkx, vmex))
     calculated_threshold = (
         recorded_settings["abs_tol"] + recorded_settings["rel_tol"] * max(abs(value) for value in dkx)
     )
-    if not math.isclose(residual, calculated_residual, rel_tol=1e-12, abs_tol=1e-12):
+    if not math.isclose(residual, calculated_residual, rel_tol=1e-12, abs_tol=0.0):
         raise ValueError("Current density feedback residual disagrees with recorded current samples")
-    if not math.isclose(threshold, calculated_threshold, rel_tol=1e-12, abs_tol=1e-12):
+    if not math.isclose(threshold, calculated_threshold, rel_tol=1e-12, abs_tol=0.0):
         raise ValueError("Current density feedback threshold disagrees with settings and recorded current samples")
-    expected_status = "converged" if residual <= threshold else "continue"
+    expected_status = "converged" if calculated_residual <= calculated_threshold else "continue"
     if record.get("status") != expected_status:
         raise ValueError("Current density feedback status disagrees with its residual")
     if require_converged and expected_status != "converged":
         raise ValueError("Transport requires current convergence evidence")
+    evaluation = record.get("current_evaluation")
+    if evaluation not in ("prescribed_profile", "wout_half_mesh"):
+        raise ValueError("Current evaluation must be prescribed_profile or wout_half_mesh")
+    if evaluation == "prescribed_profile" and not {key for pair in REALIZATION_EVIDENCE for key in pair} <= record.keys():
+        raise ValueError("Prescribed current requires equilibrium realization evidence")
+    kind = record.get("candidate_kind")
+    if kind != ("copied" if expected_status == "converged" else "akima"):
+        raise ValueError("Current candidate kind must be copied when converged and akima otherwise")
+    if kind == "akima":
+        knots, derivative = record.get("knots_s"), record.get("knots_dIds_A")
+        expected_knots = [0.0, *surfaces]
+        expected_knots[-1] = 1.0
+        if (not isinstance(knots, list) or knots != expected_knots or len(knots) > 101
+                or not isinstance(derivative, list) or len(derivative) != len(knots)
+                or any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v)
+                       for v in derivative) or derivative[0] != 0.0):
+            raise ValueError("Invalid generated current spline knots")
+        curtor = record.get("curtor_A")
+        if (isinstance(curtor, bool) or not isinstance(curtor, (float, int)) or not math.isfinite(curtor)
+                or (curtor == 0.0) != (not any(derivative))):
+            raise ValueError("Invalid generated current spline CURTOR")
+        error, bound = record.get("normalization_error_A"), record.get("normalization_bound_A")
+        if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v)
+               for v in (error, bound)) or not 0 <= error <= bound:
+            raise ValueError("Generated current normalization evidence failed")
+    for error_key, bound_key in REALIZATION_EVIDENCE:
+        if error_key in record or bound_key in record:
+            error, bound = record.get(error_key), record.get(bound_key)
+            if any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v)
+                   for v in (error, bound)) or not 0 <= error <= bound:
+                raise ValueError("Applied current equilibrium realization evidence failed")
     artifacts = record.get("artifacts")
     if not isinstance(artifacts, dict) or not REQUIRED_ARTIFACTS <= artifacts.keys():
         raise ValueError("Current density feedback record lacks artifact provenance")
@@ -212,4 +244,6 @@ def validate_record(record: dict | str | Path, *, settings: dict | None = None,
             raise ValueError(f"Current density feedback artifact path mismatch for {name}")
         if artifact(expected)["sha256"] != item.get("sha256"):
             raise ValueError(f"Stale current density feedback artifact {name}. Regenerate the current pass.")
+    if kind == "copied" and artifacts["candidate_input"]["sha256"] != artifacts["applied_input"]["sha256"]:
+        raise ValueError("Converged current candidate must copy the applied input byte for byte")
     return record

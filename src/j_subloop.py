@@ -119,7 +119,7 @@ def _comparable_config(config: dict) -> dict:
     return comparable
 
 
-def convergence_inputs(config: dict, reuse: dict[str, str]) -> list[str]:
+def convergence_inputs(config: dict, reuse: dict[str, str], *, base_dir: Path = Path(".")) -> list[str]:
     """Require valid evidence only when the transport DAG is requested.
 
     Parameters
@@ -128,6 +128,8 @@ def convergence_inputs(config: dict, reuse: dict[str, str]) -> list[str]:
         Fully merged configuration for the transport pass.
     reuse : dict[str, str]
         Accepted paths from ``resolve_artifact_reuse``.
+    base_dir : Path, optional
+        Repository directory for relative artifact paths.
 
     Returns
     -------
@@ -146,15 +148,15 @@ def convergence_inputs(config: dict, reuse: dict[str, str]) -> list[str]:
     if not reuse:
         raise ValueError("Transport requires current convergence evidence. Run Ouroboros with --max-iters 1.")
     record_path = reuse["current_density_feedback_record"]
-    record = validate_record(record_path, settings=settings, require_converged=True, expected_paths={
+    record = validate_record(base_dir / record_path, settings=settings, require_converged=True, base_dir=base_dir, expected_paths={
         "applied_input": reuse["s1_input"], "wout": reuse["s1_output"],
         "boozer": reuse["s2_output"], "aggregate": reuse["s3_output"],
     })
     paths = resolve_pipeline_paths(config, enabled={"stage4": False})
     for name, key in (("common_config", "s5_config"), ("dkx_config", "s3_config")):
-        if artifact(paths[key])["sha256"] != record["artifacts"][name]["sha256"]:
+        if artifact(base_dir / paths[key])["sha256"] != record["artifacts"][name]["sha256"]:
             raise ValueError(f"Transport {name} differs from the accepted current pass")
-    accepted_config = yaml.safe_load(Path(record["artifacts"]["effective_config"]["path"]).read_text())
+    accepted_config = yaml.safe_load((base_dir / record["artifacts"]["effective_config"]["path"]).read_text())
     if _comparable_config(config) != _comparable_config(accepted_config):
         raise ValueError("Transport settings differ from the accepted current pass")
     return list(dict.fromkeys([

@@ -614,7 +614,7 @@ def _accepted_feedback_pass(tmp_path, config, paths):
         **config, "input_dir": accepted["input_dir"], "output_dir": accepted["output_dir"],
         "current_density_feedback_pass": {"context": context_path},
     }))
-    record = build_record(status="converged", residual=0.2, threshold=1.0,
+    record = build_record(current_evaluation="wout_half_mesh", candidate_kind="copied", status="converged", residual=0.2, threshold=1.0,
                           measured_s=[.25, 1.0], j_dkx=[0.0, 0.0], j_vmex=[0.0, .2],
                           settings=resolve_settings(config), paths={
         "applied_input": accepted["s1_input"], "candidate_input": outputs["candidate"],
