@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.current_feedback import spline_evidence
 from stages.common.current_density_feedback_contract import (
     DEFAULT_SETTINGS,
     REQUIRED_ARTIFACTS,
@@ -22,10 +23,11 @@ def record_files(tmp_path):
         path = tmp_path / name
         path.write_text(f"original {name}\n")
         paths[name] = str(path)
+    Path(paths["candidate_input"]).write_bytes(Path(paths["applied_input"]).read_bytes())
     settings = resolve_settings({"current_density_feedback": {"enabled": True}})
-    record = build_record(status="converged", residual=.25, threshold=1.5,
+    record = build_record(current_evaluation="wout_half_mesh", status="converged", residual=.25, threshold=1.5,
                           settings=settings, paths=paths, measured_s=[.25, 1.],
-                          j_dkx=[50., 50.], j_vmex=[49.75, 50.])
+                          j_dkx=[50., 50.], j_vmex=[49.75, 50.], candidate_kind="copied")
     return record, paths, settings
 
 
@@ -34,6 +36,7 @@ def test_default_settings_disable_feedback(config):
     result = resolve_settings(config)
     assert result == DEFAULT_SETTINGS
     assert result is not DEFAULT_SETTINGS
+    assert result["relaxation"] == 1.0
 
 
 def test_settings_keep_user_choices_and_do_not_mutate_them():
@@ -110,7 +113,7 @@ def test_missing_artifact_is_not_accepted(record_files):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("contract_version", 0), ("status", "continue"),
+    ("status", "continue"),
     ("residual", float("nan")), ("residual", -1), ("residual", True),
     ("threshold", "1.5"),
     ("artifacts", {}), ("settings", {"enabled": True}),
@@ -131,7 +134,7 @@ def test_changed_settings_require_regeneration(record_files):
 
 def test_nonconverged_completion_can_resume_but_cannot_authorize_transport(record_files):
     record, _, _ = record_files
-    record.update(status="continue", residual=2.0, j_vmex=[48., 50.])
+    record.update(status="continue", residual=2.0, j_vmex=[48., 50.], **spline_evidence())
     assert validate_record(record) == record
     with pytest.raises(ValueError, match="convergence evidence"):
         validate_record(record, require_converged=True)
@@ -156,7 +159,7 @@ def test_malformed_sample_arrays_cannot_authorize_transport(record_files, key, v
         validate_record(record, require_converged=True)
 
 
-@pytest.mark.parametrize("samples", [[-.1, 1.], [.25, 1.1], [.25, .9], [1., 1.], [.5, .25]])
+@pytest.mark.parametrize("samples", [[-.1, 1.], [0., 1.], [.25, 1.1], [.25, .9], [1., 1.], [.5, .25]])
 def test_measured_coordinates_require_ordered_full_edge_coverage(record_files, samples):
     record, _, _ = record_files
     record["measured_s"] = samples
@@ -185,3 +188,53 @@ def test_recomputed_bound_uses_maximum_absolute_signed_current(record_files):
     record, _, _ = record_files
     record.update(j_dkx=[-50., 10.], j_vmex=[-49.75, 10.])
     assert validate_record(record, require_converged=True) == record
+
+
+def test_enabled_feedback_needs_positive_absolute_tolerance():
+    with pytest.raises(ValueError, match="abs_tol > 0"):
+        resolve_settings({"current_density_feedback": {"enabled": True, "abs_tol": 0}})
+
+
+@pytest.mark.parametrize("mutation,message", [
+    ({"knots_s": [0., .5, 1.]}, "spline knots"),
+    ({"knots_dIds_A": [1., 5., 20.]}, "spline knots"),
+    ({"knots_dIds_A": [0., float("nan"), 20.]}, "spline knots"),
+    ({"curtor_A": 0.}, "spline CURTOR"),
+    ({"normalization_error_A": float("nan")}, "normalization evidence"),
+    ({"normalization_error_A": 1.}, "normalization evidence"),
+    ({"candidate_kind": "copied"}, "candidate kind must be copied when converged"),
+])
+def test_invalid_spline_evidence_is_rejected(record_files, mutation, message):
+    record, _, _ = record_files
+    record.update(status="continue", residual=2., j_vmex=[48., 50.], **spline_evidence())
+    validate_record(record)
+    record.update(mutation)
+    with pytest.raises(ValueError, match=message):
+        validate_record(record)
+
+
+def test_unknown_current_evaluation_is_rejected(record_files):
+    record, _, _ = record_files
+    record["current_evaluation"] = "unknown"
+    with pytest.raises(ValueError, match="Current evaluation must be prescribed_profile or wout_half_mesh"):
+        validate_record(record)
+
+
+def test_analytic_current_requires_realized_equilibrium_evidence(record_files):
+    record, _, _ = record_files
+    record["current_evaluation"] = "prescribed_profile"
+    with pytest.raises(ValueError, match="requires equilibrium realization"):
+        validate_record(record)
+    record.update(equilibrium_error_A=0., equilibrium_bound_A=1e-6)
+    with pytest.raises(ValueError, match="requires equilibrium realization"):
+        validate_record(record)
+    record.update(realized_current_error=0., realized_current_bound=.15)
+    validate_record(record)
+
+
+@pytest.mark.parametrize("error,bound", [(2., 1.), (-1., 1.), (0., float("nan")), (True, 1.)])
+def test_invalid_applied_equilibrium_evidence_is_rejected(record_files, error, bound):
+    record, _, _ = record_files
+    record.update(equilibrium_error_A=error, equilibrium_bound_A=bound)
+    with pytest.raises(ValueError, match="Applied current equilibrium realization evidence failed"):
+        validate_record(record)

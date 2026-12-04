@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 
+
 PRESSURE_KEYS = frozenset({"PMASS_TYPE", "PRES_SCALE", "AM", "AM_AUX_S", "AM_AUX_F"})
 CURRENT_KEYS = frozenset({"NCURR", "PCURR_TYPE", "AC", "AC_AUX_S", "AC_AUX_F", "CURTOR"})
 
@@ -77,44 +78,36 @@ def rewrite_assignments(text: str, keys: Iterable[str], assignments: Sequence[st
     return text[:start.end()] + body + "".join("  " + line + "\n" for line in assignments) + text[body_end:]
 
 
-def rewrite_current_profile(text: str, s: ArrayLike, enclosed_current: ArrayLike) -> str:
-    """Write an enclosed toroidal current spline in amperes on normalized flux.
+def rewrite_current_profile(text: str, s: ArrayLike, derivative: ArrayLike, curtor: float) -> str:
+    """Write current derivative knots and their VMEX spline integral in amperes.
 
     Parameters
     ----------
     text : str
         Applied VMEC input whose current assignments will be replaced.
-    s : array_like
-        Two to 101 strictly increasing knots spanning normalized toroidal flux [0, 1].
-    enclosed_current : array_like
-        Finite enclosed currents in amperes, with zero current at the axis.
+    s, derivative : array_like
+        Two to 101 increasing knots spanning [0, 1] and finite dI/ds values.
+    curtor : float
+        Integral of the derivative spline at the edge in amperes.
 
     Returns
     -------
     str
-        Input with ``NCURR=1``, an ``akima_spline_i`` profile, and the edge current in ``CURTOR``.
-
-    Raises
-    ------
-    ValueError
-        If knots are invalid, or an exactly zero edge current has a nonzero interior.
+        Input with ``NCURR=1``, ``akima_spline_ip``, knots, and ``CURTOR``.
     """
-    s = np.asarray(s, dtype=float)
-    current = np.asarray(enclosed_current, dtype=float)
-    if s.ndim != 1 or s.size < 2 or current.shape != s.shape:
-        raise ValueError("Current export requires matching 1-D arrays with at least two knots")
-    if s.size > 101:
-        raise ValueError(f"VMEX accepts at most 101 spline knots, got {s.size}")
-    if not np.all(np.isfinite(s)) or not np.all(np.diff(s) > 0) or s[0] != 0.0 or s[-1] != 1.0:
-        raise ValueError("Current knots must be finite, strictly increasing, and span [0, 1]")
-    if not np.all(np.isfinite(current)) or current[0] != 0.0:
-        raise ValueError("Enclosed current must be finite and zero at the axis")
-    if current[-1] == 0.0 and np.any(current != 0.0):
-        raise ValueError("An exactly zero edge current with nonzero interior cannot be normalized by VMEX")
-    assignments = ["NCURR = 1", "PCURR_TYPE = 'akima_spline_i'"]
-    for key, values in (("AC_AUX_S", s), ("AC_AUX_F", current)):
+    s, derivative = np.asarray(s, dtype=float), np.asarray(derivative, dtype=float)
+    if s.ndim != 1 or not 2 <= s.size <= 101 or derivative.shape != s.shape:
+        raise ValueError("Current export requires matching arrays of two to 101 knots")
+    if not np.all(np.isfinite(s)) or s[0] != 0.0 or s[-1] != 1.0 or np.any(np.diff(s) <= 0):
+        raise ValueError("Current spline knots must increase from zero to one")
+    if not np.all(np.isfinite(derivative)) or derivative[0] != 0.0 or not np.isfinite(curtor):
+        raise ValueError("Current derivative must be finite and zero at the axis, with finite CURTOR")
+    if (curtor == 0.0) != (not np.any(derivative)):
+        raise ValueError("A nonzero derivative with zero integral or a zero profile with nonzero CURTOR cannot be normalized")
+    assignments = ["NCURR = 1", "PCURR_TYPE = 'akima_spline_ip'"]
+    for key, values in (("AC_AUX_S", s), ("AC_AUX_F", derivative)):
         for offset in range(0, len(values), 4):
             prefix = f"{key} = " if offset == 0 else "  "
             assignments.append(prefix + ", ".join(f"{float(v):.16E}" for v in values[offset:offset + 4]) + ",")
-    assignments.append(f"CURTOR = {float(current[-1]):.16E}")
+    assignments.append(f"CURTOR = {float(curtor):.16E}")
     return rewrite_assignments(text, CURRENT_KEYS, assignments)
