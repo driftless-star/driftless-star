@@ -130,7 +130,8 @@ def test_first_input_preserved_then_candidate_applied_with_fixed_outer_settings(
     }
 
 
-def test_max_iters_counts_initial_equilibrium_and_prevents_transport(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [[], ["--current-only"]])
+def test_max_iters_counts_initial_equilibrium_and_prevents_transport(tmp_path, monkeypatch, mode):
     config_path, _, _ = _write_run(tmp_path, max_iters=1)
     calls = []
 
@@ -139,7 +140,7 @@ def test_max_iters_counts_initial_equilibrium_and_prevents_transport(tmp_path, m
         _adapter_result(call, converged=False)
 
     monkeypatch.setattr(ouroboros, "run_forward_pass", run)
-    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--max-iters", "1"])
+    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--max-iters", "1", *mode])
     with pytest.raises(RuntimeError, match="after 1 equilibrium passes"):
         ouroboros.main()
     assert len(calls) == 1
@@ -147,7 +148,8 @@ def test_max_iters_counts_initial_equilibrium_and_prevents_transport(tmp_path, m
     assert not list((tmp_path / "out").rglob("transport_solution.h5"))
 
 
-def test_solver_failure_stops_before_transport(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", [[], ["--current-only"]])
+def test_solver_failure_stops_before_transport(tmp_path, monkeypatch, mode):
     config_path, _, _ = _write_run(tmp_path)
     calls = []
 
@@ -156,7 +158,7 @@ def test_solver_failure_stops_before_transport(tmp_path, monkeypatch):
         raise subprocess.CalledProcessError(1, ["snakemake"])
 
     monkeypatch.setattr(ouroboros, "run_forward_pass", run)
-    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--max-iters", "1"])
+    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--max-iters", "1", *mode])
     with pytest.raises(subprocess.CalledProcessError):
         ouroboros.main()
     assert len(calls) == 1
@@ -358,3 +360,37 @@ def test_two_outer_iterations_preserve_accepted_current_and_switch_profiles_only
     for index, cfg in enumerate(inner_configs):
         common = Path(resolve_pipeline_paths(cfg)["s5_config"]).read_text()
         assert ("transport profiles from outer iteration 1" in common) == (index >= 2)
+
+
+def test_current_only_validates_then_resumes_to_transport(tmp_path, monkeypatch):
+    config_path, _, _ = _write_run(tmp_path)
+    calls = []
+    def forward(**call):
+        calls.append(call)
+        if "j_subloop" in call["target"]:
+            if not Path(call["target"]).exists():
+                _adapter_result(call, converged=True)
+        else:
+            Path(call["target"]).parent.mkdir(parents=True, exist_ok=True)
+            Path(call["target"]).write_text(json.dumps({"status": "converged"}))
+    monkeypatch.setattr(ouroboros, "run_forward_pass", forward)
+    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--current-only"])
+    ouroboros.main()
+    assert len(calls) == 1 and "j_subloop" in calls[0]["target"]
+    assert not list(tmp_path.rglob("converge_status.json"))
+    assert not list(tmp_path.rglob("iter_2"))
+    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--max-iters", "1"])
+    ouroboros.main()
+    assert len(calls) == 3
+    assert calls[0]["target"] == calls[1]["target"]
+    assert "stage5" in calls[-1]["target"]
+
+
+def test_current_only_disabled_rejected_before_tree_creation(tmp_path, monkeypatch):
+    config_path, config, _ = _write_run(tmp_path)
+    config["current_density_feedback"]["enabled"] = False
+    config_path.write_text(yaml.safe_dump(config))
+    monkeypatch.setattr("sys.argv", ["ouroboros", "--config", str(config_path), "--current-only"])
+    with pytest.raises(ValueError, match="requires enabled"):
+        ouroboros.main()
+    assert not (Path(config["output_dir"]) / "loop").exists()

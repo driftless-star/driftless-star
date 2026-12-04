@@ -31,7 +31,7 @@ from pathlib import Path
 
 import yaml
 
-from .j_subloop import merge_config, run_j_subloop, write_if_changed
+from .j_subloop import convergence_inputs, merge_config, run_j_subloop, write_if_changed
 from stages.common.current_density_feedback_contract import resolve_settings
 from .signal_contract import validate_signal
 from .stage5_helper import read_rho_edge
@@ -265,6 +265,8 @@ def main() -> None:
                         help="Pipeline run config (default: inputs/quick_run/config.yaml).")
     parser.add_argument("--max-iters", type=int, default=20,
                         help="Cap on loop iterations; the convergence signal can stop the loop earlier (default: 20).")
+    parser.add_argument("--current-only", action="store_true",
+                        help="Run only the first outer iteration current subloop, then validate and stop.")
     parser.add_argument("--cores", type=int, default=8,
                         help="Cores passed to 'snakemake --cores' (default: 8).")
     parser.add_argument("--gpu-ids", type=str, default=None,
@@ -295,6 +297,8 @@ def main() -> None:
     enabled = resolve_enabled_stages(common_config)
     rerun = resolve_rerun_flags(config, enabled=enabled)
     current_settings = resolve_settings(config, enabled=enabled, rerun=rerun)
+    if args.current_only and not current_settings["enabled"]:
+        raise ValueError("--current-only requires enabled current density feedback")
     if "artifact_reuse" in config or "current_density_feedback_pass" in config:
         raise ValueError(
             "artifact_reuse and current_density_feedback_pass are written by the driver "
@@ -334,7 +338,7 @@ def main() -> None:
     base_p = resolve_pipeline_paths(config, enabled=enabled)
     validate_pressure_feedback_grid(config, read_rho_edge(str(common_config)), rerun)
 
-    max_iters = args.max_iters
+    max_iters = 1 if args.current_only else args.max_iters
     active_rerun = [rerun[stage] for stage in LOOP_STAGES if enabled[stage]]
     if not any(active_rerun):
         logger.info("Every enabled stage is frozen by loop.rerun, so no artifact can change between iterations. "
@@ -379,6 +383,12 @@ def main() -> None:
                 profile=args.profile, htcondor_jobdir=args.htcondor_jobdir,
             )
             merged["artifact_reuse"] = accepted
+            if args.current_only:
+                convergence_inputs(merged, accepted, base_dir=repo_root)
+                for name, path in accepted.items():
+                    logger.info("Accepted current artifact %s: %s", name, path)
+                logger.info("Current-only validation converged. Stopping after the first outer iteration.")
+                return
             pass_config_path = iter_input_dir / "current_transport_config.yaml"
             write_if_changed(pass_config_path, yaml.safe_dump(merged, sort_keys=True))
             extra_configfiles = None
