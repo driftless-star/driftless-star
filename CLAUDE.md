@@ -32,7 +32,7 @@ The forward pass follows `vmex` -> `booz_xform_jax` -> `{DKX, GKX}` -> `NEOPAX`.
 ### Naming Conventions
 
 - Stage directories: `stage{N}-{name}` (e.g., `stage1-equilibrium`)
-- Run inputs and outputs (top-level): each run is a folder under `inputs/` holding its `config.yaml` and stage inputs; the committed `inputs/quick_run/` baseline is tracked so a fresh clone is immediately runnable. Generated artifacts land under `outputs/<run>/stageN_<name>/` (e.g. `outputs/quick_run/stage1_equilibrium/`). `outputs/` and ad-hoc `inputs/<run>/` folders are gitignored (only `inputs/quick_run/` is tracked).
+- Run inputs and outputs (top-level): each run is a folder under `inputs/` holding its `config.yaml` and stage inputs; the committed `inputs/quick_run/` baseline is tracked so a fresh clone is immediately runnable. Generated artifacts land under `outputs/<run>/stageN_<name>/` (e.g. `outputs/quick_run/stage1_equilibrium/`). `outputs/` and ad-hoc `inputs/<run>/` folders are gitignored (`.gitignore` lists the tracked run folders as exceptions).
 - Container images: `ghcr.io/driftless-star/driftless-star:stage-{N}-{code}-cpu` / `stage-{N}-{code}-gpu` (e.g., `stage-1-vmex-cpu`) (on GHCR)
 - W&B projects: `driftless-star-stage{N}-{name}`
 - Test files: mirror the source structure in a top-level `tests/`
