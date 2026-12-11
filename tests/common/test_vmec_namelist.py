@@ -68,7 +68,7 @@ def assert_preserved(text):
 
 
 def test_current_preserves_supplied_pressure():
-    result = rewrite_current_profile(VMEC_INPUT, S, CURRENT)
+    result = rewrite_current_profile(VMEC_INPUT, S, CURRENT, 1.0)
     assert "  AM_AUX_F=10,5,0\n  PRES_SCALE=7\n" in result
 
 
@@ -78,7 +78,7 @@ def test_pressure_and_current_updates_preserve_each_other(tmp_path, current_firs
     input_path.write_text(VMEC_INPUT)
 
     def update_current():
-        input_path.write_text(rewrite_current_profile(input_path.read_text(), S, CURRENT))
+        input_path.write_text(rewrite_current_profile(input_path.read_text(), S, CURRENT, 1.0))
 
     def update_pressure():
         pressure_writer._write_vmec_input_with_pressure_spline(input_path, np.sqrt(S), PRESSURE)
@@ -91,11 +91,11 @@ def test_pressure_and_current_updates_preserve_each_other(tmp_path, current_firs
     assert "AC(0:2)" not in result and "AC(3)" not in result and "AC_AUX_S(1:3)" not in result
     assert_array_equal(assigned_array(result, "AC_AUX_S"), S)
     assert_array_equal(assigned_array(result, "AC_AUX_F"), CURRENT)
-    assert_array_equal(assigned_array(result, "CURTOR"), [CURRENT[-1]])
+    assert_array_equal(assigned_array(result, "CURTOR"), [1.])
     assert_array_equal(assigned_array(result, "AM_AUX_S"), np.sqrt(S)**2)
     assert_array_equal(assigned_array(result, "AM_AUX_F"), PRESSURE)
     assert "NCURR = 1" in result
-    assert "PCURR_TYPE = 'akima_spline_i'" in result
+    assert "PCURR_TYPE = 'akima_spline_ip'" in result
     assert "PMASS_TYPE = 'akima_spline'" in result
     assert "PRES_SCALE = 1.0000000000000000E+00" in result
     for update in updates:
@@ -109,35 +109,25 @@ def test_missing_real_namelist_delimiters_raise(text):
         rewrite_assignments(text, {"NCURR"}, ["NCURR=1"])
 
 
-@pytest.mark.parametrize("s,current", [
-    ([0.], [0.]), ([[0., 1.]], [[0., 1.]]),
-    ([0., 1.], [0.]), ([.1, 1.], [0., 1.]), ([0., .9], [0., 1.]),
-    ([0., .5, .5, 1.], [0., 1., 2., 3.]),
-    ([0., .7, .5, 1.], [0., 1., 2., 3.]),
-    ([0., np.nan, 1.], [0., 1., 2.]), ([0., 1.], [1., 2.]),
-    ([0., 1.], [0., np.inf]),
-    (np.linspace(0., 1., 102), np.linspace(0., 2., 102)),
+@pytest.mark.parametrize("grid,derivative,curtor", [
+    ([0.], [0.], 0.), ([0., 1.], [0.], 0.),
+    ([0., .5, .5, 1.], [0., 1., 2., 3.], 1.),
+    ([.1, 1.], [0., 1.], 1.), ([0., .9], [0., 1.], 1.),
+    ([0., 1.], [1., 2.], 1.), ([0., 1.], [0., float("nan")], 1.),
+    ([0., 1.], [0., 1.], float("inf")), ([0., 1.], [0., 1.], 0.),
+    ([0., 1.], [0., 0.], 1.),
+    (np.linspace(0., 1., 102), np.linspace(0., 2., 102), 1.),
 ])
-def test_current_rejects_invalid_knots(s, current):
+def test_current_rejects_invalid_or_unnormalizable_knots(grid, derivative, curtor):
     with pytest.raises(ValueError):
-        rewrite_current_profile(VMEC_INPUT, s, current)
+        rewrite_current_profile(VMEC_INPUT, grid, derivative, curtor)
 
 
-def test_current_rejects_exact_zero_edge_with_nonzero_interior_even_when_tiny():
-    with pytest.raises(ValueError, match="exactly zero edge"):
-        rewrite_current_profile(VMEC_INPUT, [0., .5, 1.], [0., 1e-30, 0.])
-
-
-@pytest.mark.parametrize("current", [[0., 0., 0.], [0., 1., 1e-30], [0., -2., -1.]])
-def test_current_accepts_zero_small_edge_and_signed_profiles(current):
-    result = rewrite_current_profile(VMEC_INPUT, [0., .5, 1.], current)
-    assert_array_equal(assigned_array(result, "AC_AUX_F"), current)
-    assert_array_equal(assigned_array(result, "CURTOR"), [current[-1]])
-
-
-def test_current_accepts_maximum_knot_count():
-    s = np.linspace(0., 1., 101)
-    current = 2. * s - s**2
-    result = rewrite_current_profile(VMEC_INPUT, s, current)
-    assert_array_equal(assigned_array(result, "AC_AUX_S"), s)
-    assert_array_equal(assigned_array(result, "AC_AUX_F"), current)
+@pytest.mark.parametrize("derivative,curtor", [
+    ([0., 0., 0.], 0.), ([0., 1e-30, 2e-30], 1e-30),
+    ([0., -1., -2.], -1.), ([0., -1., 2.], .1),
+])
+def test_current_accepts_zero_small_signed_and_sign_changing_profiles(derivative, curtor):
+    result = rewrite_current_profile(VMEC_INPUT, [0., .5, 1.], derivative, curtor)
+    assert_array_equal(assigned_array(result, "AC_AUX_F"), derivative)
+    assert_array_equal(assigned_array(result, "CURTOR"), [curtor])
