@@ -21,7 +21,7 @@ convergence:
 current_density_feedback:
   enabled: true
   max_iters: 100
-  rel_tol: 1.0e-7
+  rel_tol: 1.0e-6
   abs_tol: 1.0e-5    # A/m²
   relaxation: 1.0
 loop:
